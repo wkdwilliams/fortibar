@@ -98,6 +98,15 @@ leftovers. Edits go through `with_hosts_lock` (`lockf` on
 and without the lock a concurrent append was lost or a removal undone in
 6–8 of 40 concurrent pin/unpin cycles in a stress test (none with it).
 
+Other gateways: the same split DNS can cover another saved VPN's gateway on
+a different host under the same domain (vpn2.example.com while
+vpn1.example.com is up), which then resolves to nothing or an internal
+address and that VPN's sign-in page never loads. The app passes the other
+saved gateways' names as the helper's 4th argument; `pin_other_gateways`
+looks up the ones under this tunnel's DNS domains just before `set_dns` adds
+the resolver (so the answer is still public, or another tunnel's pin) and
+pins them with the same tag.
+
 Full tunnel: once the tunnel is up the helper looks up 0.0.0.0/1 and
 128.0.0.0/1 (`route -n get -net … -netmask 128.0.0.0`); if both go through
 its pppN it prints "Routes: full tunnel", otherwise "Routes: split tunnel".

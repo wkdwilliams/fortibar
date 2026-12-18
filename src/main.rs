@@ -889,7 +889,16 @@ impl App {
         if !keep_log {
             self.logs.remove(id);
         }
-        match Tunnel::start(vpn, &auth, session, self.proxy.clone()) {
+        let mut other_hosts: Vec<String> = self
+            .vpns
+            .iter()
+            .filter(|v| v.id != vpn.id && !v.host.eq_ignore_ascii_case(&vpn.host))
+            .map(|v| v.host.to_ascii_lowercase())
+            .filter(|h| h.parse::<std::net::Ipv4Addr>().is_err())
+            .collect();
+        other_hosts.sort();
+        other_hosts.dedup();
+        match Tunnel::start(vpn, &auth, &other_hosts, session, self.proxy.clone()) {
             Ok(t) => {
                 let c = self.conn(id);
                 c.tunnel = Some(t);

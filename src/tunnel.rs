@@ -33,21 +33,27 @@ pub enum Auth {
     Password { username: String, password: String },
 }
 
+/// `other_hosts`: gateway names of the other saved VPNs. If this VPN's DNS
+/// domains cover one of them, the helper keeps it at its public address while
+/// this tunnel is up, or that VPN couldn't sign in until this one went down.
 #[cfg(target_os = "macos")]
-fn command(vpn: &Vpn, _auth: &Auth) -> Command {
+fn command(vpn: &Vpn, _auth: &Auth, other_hosts: &[String]) -> Command {
     let mut cmd = Command::new("/usr/bin/sudo");
     cmd.arg("-n").arg(tunnel_program()).arg(vpn.host_port());
-    if !vpn.trusted_cert.is_empty() || !vpn.dns_domains.is_empty() {
+    if !vpn.trusted_cert.is_empty() || !vpn.dns_domains.is_empty() || !other_hosts.is_empty() {
         cmd.arg(&vpn.trusted_cert);
     }
-    if !vpn.dns_domains.is_empty() {
+    if !vpn.dns_domains.is_empty() || !other_hosts.is_empty() {
         cmd.arg(vpn.dns_domains.join(","));
+    }
+    if !other_hosts.is_empty() {
+        cmd.arg(other_hosts.join(","));
     }
     cmd
 }
 
 #[cfg(windows)]
-fn command(vpn: &Vpn, auth: &Auth) -> Command {
+fn command(vpn: &Vpn, auth: &Auth, _other_hosts: &[String]) -> Command {
     use std::os::windows::process::CommandExt;
     let program = tunnel_program();
     let mut cmd = Command::new(&program);
@@ -78,10 +84,11 @@ impl Tunnel {
     pub fn start(
         vpn: &Vpn,
         auth: &Auth,
+        other_hosts: &[String],
         session: u64,
         proxy: EventLoopProxy<UserEvent>,
     ) -> std::io::Result<Tunnel> {
-        let mut child = command(vpn, auth)
+        let mut child = command(vpn, auth, other_hosts)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

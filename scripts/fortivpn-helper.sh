@@ -4,11 +4,14 @@
 # macOS (scutil), which openfortivpn itself cannot do (it only knows
 # /etc/resolv.conf).
 #
-# usage: sudo fortivpn-helper <host:port> [trusted-cert-sha256] [dns-domains]
-#   trusted-cert-sha256: may be empty when only dns-domains is given
+# usage: sudo fortivpn-helper <host:port> [trusted-cert-sha256] [dns-domains] [other-gateways]
+#   trusted-cert-sha256: may be empty when a later argument is given
 #   dns-domains: comma-separated, e.g. corp.example.com,example.net; names
 #                under them go to the VPN's DNS servers, along with any
 #                domains the gateway pushes
+#   other-gateways: comma-separated gateway names of the other saved VPNs;
+#                ones under this tunnel's DNS domains keep their public
+#                address while it's up, so those VPNs can still sign in
 #   stdin: SVPNCOOKIE=<value>
 #      or: USER=<username>
 #          <password>
@@ -41,6 +44,7 @@ STATE_DIR=/var/run/fortibar
 GW="${1:-}"
 CERT="${2:-}"
 EXTRA_DOMAINS="${3:-}"
+OTHER_GATEWAYS="${4:-}"
 
 # Starts with a letter or digit, so openfortivpn can't read it as an option.
 if ! [[ "$GW" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5}$ ]]; then
@@ -55,6 +59,10 @@ fi
 # (RE_DUP_MAX), and a bigger {m,n} fails to compile, rejecting everything.
 if ! [[ "$EXTRA_DOMAINS" =~ ^[A-Za-z0-9.,-]*$ && ${#EXTRA_DOMAINS} -le 1024 ]]; then
 	echo "ERROR: invalid DNS domains" >&2
+	exit 2
+fi
+if ! [[ "$OTHER_GATEWAYS" =~ ^[A-Za-z0-9.,-]*$ && ${#OTHER_GATEWAYS} -le 4096 ]]; then
+	echo "ERROR: invalid other gateways" >&2
 	exit 2
 fi
 
@@ -128,6 +136,7 @@ set_dns() {
 			"To resolve internal names, add the VPN's domains under DNS Domains in Edit VPN."
 		return
 	fi
+	pin_other_gateways "$domains"
 	scutil <<-EOF
 		d.init
 		d.add ServerAddresses *$servers
@@ -295,13 +304,42 @@ with_hosts_lock() {
 	fi
 	return "$rc"
 }
-pin_gateway() {
-	local host="${GW%:*}" ip="$1"
-	[[ "$host" =~ ^[0-9.]+$ ]] && return
+# $1: name, $2: its address.
+pin_name() {
+	local host="$1" ip="$2"
+	[[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && ! "$host" =~ ^[0-9.]+$ ]] || return
 	[[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return
 	# shellcheck disable=SC2016 # expanded by that sh
 	with_hosts_lock /bin/sh -c 'printf "%s\n" "$1" >>"$2"' sh "$ip $host # fortibar-$$" "$HOSTS"
 	echo "DNS: $host stays at $ip while this tunnel is up"
+}
+pin_gateway() {
+	pin_name "${GW%:*}" "$1"
+}
+# The same goes for the other VPNs' gateways: once this tunnel sends names
+# under its DNS domains to the VPN's servers, a gateway under one of them
+# (vpn2.example.com next to vpn1.example.com) would resolve to an internal
+# address, or not at all, and that VPN couldn't sign in. So before the split
+# DNS goes in, look each one up while the answer is still the public one
+# (or another tunnel's pin) and keep it. $1: this tunnel's DNS domains.
+pin_other_gateways() {
+	local h d ip own domains
+	own="$(tr '[:upper:]' '[:lower:]' <<<"${GW%:*}")"
+	domains="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
+	for h in $(tr '[:upper:],' '[:lower:] ' <<<"$OTHER_GATEWAYS"); do
+		[[ "$h" != "$own" ]] || continue
+		for d in $domains; do
+			[[ "$h" == "$d" || "$h" == *".$d" ]] || continue
+			grep -q " $h # fortibar-$$\$" "$HOSTS" 2>/dev/null && break
+			ip="$(dscacheutil -q host -a name "$h" 2>/dev/null | awk '/^ip_address:/ {print $2; exit}')"
+			if [[ -n "$ip" ]]; then
+				pin_name "$h" "$ip"
+			else
+				echo "DNS: couldn't look up $h, so it may not resolve while this tunnel is up"
+			fi
+			break
+		done
+	done
 }
 # $1: the helper pid whose lines go.
 unpin_gateway() {
